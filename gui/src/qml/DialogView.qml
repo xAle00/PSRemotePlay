@@ -3,8 +3,13 @@ import QtQuick.Layouts
 import QtQuick.Controls
 import QtQuick.Controls.Material
 
+import org.streetpea.chiaking
+
+import "controls" as C
+
 Item {
     id: dialog
+    property string navSection: ""
     property alias header: headerLabel.text
     property alias title: titleLabel.text
     property alias buttonText: okButton.text
@@ -49,73 +54,69 @@ Item {
         }
     }
 
-    ToolBar {
+    Rectangle {
+        anchors.fill: parent
+        color: Theme.dusk
+    }
+
+    Item {
         id: toolBar
         anchors {
             top: parent.top
             left: parent.left
             right: parent.right
         }
-        height: 80
+        height: 76
 
         RowLayout {
             anchors {
                 fill: parent
-                leftMargin: 10
-                rightMargin: 10
+                leftMargin: 20
+                rightMargin: 24
             }
+            spacing: 16
 
-            Button {
-                Layout.fillHeight: true
-                Layout.preferredWidth: 100
+            C.Button {
                 flat: true
-                text: "❮"
+                text: qsTr("Back")
                 focusPolicy: Qt.NoFocus
-                Material.roundedScale: Material.SmallScale
                 onClicked: {
                     dialog.rejected();
                     dialog.close();
                 }
             }
 
-            Item { Layout.fillWidth: true }
+            Label {
+                id: titleLabel
+                font.family: Theme.displayFont
+                font.pixelSize: Theme.titleText
+                font.weight: Font.DemiBold
+            }
 
-            Button {
+            Label {
+                id: headerLabel
+                Layout.fillWidth: true
+                horizontalAlignment: Text.AlignRight
+                elide: Text.ElideRight
+                color: Theme.muted
+                font.pixelSize: Theme.smallText
+            }
+
+            C.Button {
                 id: okButton
-                Layout.fillHeight: true
-                flat: true
-                padding: 30
-                font.pixelSize: 25
+                primary: true
                 focusPolicy: Qt.NoFocus
-                Material.roundedScale: Material.SmallScale
                 onClicked: dialog.accepted()
                 icon.source: "qrc:/icons/options.svg";
-                icon.width: 50
-                icon.height: 50
+                icon.width: 26
+                icon.height: 26
             }
         }
 
-        Label {
-            id: titleLabel
-            anchors.centerIn: parent
-            horizontalAlignment: Qt.AlignHCenter
-            verticalAlignment: Qt.AlignVCenter
-            font.bold: true
-            font.pixelSize: 26
-        }
-
-        Label {
-            id: headerLabel
-            anchors {
-                top: parent.top
-                left: titleLabel.right
-                right: parent.right
-                verticalCenter: parent.verticalCenter
-            }
-            horizontalAlignment: Qt.AlignHCenter
-            verticalAlignment: Qt.AlignVCenter
-            font.bold: true
-            font.pixelSize: 14
+        Rectangle {
+            anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
+            height: 1
+            color: Theme.line
         }
     }
 

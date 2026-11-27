@@ -479,6 +479,10 @@ class Settings : public QObject
 		void DeleteProfile(QString profile);
 
 		QString GetPsnAccountId() const;
+		// The store of saved PSN sign-ins works on the same settings object
+		QSettings *PsnSettingsStore() { return &settings; }
+		QString GetPsnOnlineId() const { return settings.value("settings/psn_online_id").toString(); }
+		void SetPsnOnlineId(const QString &online_id) { settings.setValue("settings/psn_online_id", online_id); }
 		void SetPsnAccountId(QString account_id);
 
 		QString GetTimeFormat() const     { return time_format; }
@@ -520,6 +524,8 @@ class Settings : public QObject
 		PlaceboFrameMixer GetPlaceboFrameMixer() const;
 		bool GetDirectFrameMapping() const { return settings.value("settings/direct_frame_mapping", true).toBool(); }
 		void SetDirectFrameMapping(bool enabled) { settings.setValue("settings/direct_frame_mapping", enabled); }
+		bool GetFrameGeneration() const { return settings.value("settings/frame_generation", false).toBool(); }
+		void SetFrameGeneration(bool enabled) { settings.setValue("settings/frame_generation", enabled); }
 		void SetPlaceboFrameMixer(PlaceboFrameMixer frame_mixer);
 
 		bool GetPlaceboDeinterlaceEnabled() const;

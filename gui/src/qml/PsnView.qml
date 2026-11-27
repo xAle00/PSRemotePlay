@@ -11,7 +11,7 @@ Rectangle {
     property bool textVisible: true
     property bool registOnly: false
     property list<Item> restoreFocusItems
-    color: "black"
+    color: Theme.dusk
 
     StackView.onActivated: infoLabel.visible = false
 
@@ -69,15 +69,23 @@ Rectangle {
             bottom: parent.bottom
         }
 
-        BusyIndicator {
+        LightBar {
             id: spinner
-            anchors.centerIn: parent
-            width: 70
-            height: width
+            // Under the status message, leaving room for an error title above
+            anchors {
+                horizontalCenter: parent.horizontalCenter
+                top: parent.top
+                topMargin: 70
+            }
+            width: 260
+            height: 5
+            horizontal: true
+            breathing: view.visible
         }
 
         Label {
             id: closeMessageLabel
+            horizontalAlignment: Text.AlignHCenter
             anchors {
                 top: spinner.bottom
                 horizontalCenter: spinner.horizontalCenter
@@ -87,7 +95,8 @@ Rectangle {
             visible: opacity
             text: {
                 var typeString = registOnly ? qsTr("automatic registration") : qsTr("remote connection via PSN")
-                qsTr("Press %1 to cancel %2").arg(Chiaki.controllers.length ? (root.controllerButton("circle").includes("deck") ? "B" : "Circle") : "escape or right-click").arg(typeString)
+                qsTr("This can take a minute or two: let it finish.") + "
+" + qsTr("Press %1 to cancel %2").arg(Chiaki.controllers.length ? (root.controllerButton("circle").includes("deck") ? "B" : "Circle") : "escape or right-click").arg(typeString)
             }
         }
 
@@ -181,7 +190,7 @@ Rectangle {
             switch(Chiaki.connectState)
             {
                 case Chiaki.PsnConnectState.LinkingConsole:
-                    infoLabel.text = registOnly ? qsTr("Registering PlayStation console with chiaki-ng ...") : qsTr("Linking chiaki-ng with PlayStation console ...")
+                    infoLabel.text = registOnly ? qsTr("Registering PlayStation console with Riflesso ...") : qsTr("Linking Riflesso with PlayStation console ...")
                     view.allowClose = false
                     break
                 case Chiaki.PsnConnectState.RegisteringConsole:

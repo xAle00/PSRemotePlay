@@ -1,4 +1,16 @@
 #include "qmlbackend.h"
+#include "psnbrowserlogin.h"
+#include "psnaccounts.h"
+#include <QBuffer>
+#include <QClipboard>
+#include <QCryptographicHash>
+#include <QImageReader>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QNetworkRequest>
+#include <QStandardPaths>
+#include "jsonrequester.h"
+#include <QJsonObject>
 #include "qmlsettings.h"
 #include "qmlmainwindow.h"
 #include "streamsession.h"
@@ -290,7 +302,25 @@ QmlBackend::QmlBackend(Settings *settings, QmlMainWindow *window)
 {
     qt_msg_handler = qInstallMessageHandler(msg_handler);
 
+    psn_account_store = std::make_unique<PsnAccountStore>(settings->PsnSettingsStore());
+    psn_network = new QNetworkAccessManager(this);
+    // A sign-in made before accounts were listed joins the list
+    psn_account_store->saveActive();
+    // Connected before the interface, which clears the keys when this fires
+    connect(this, &QmlBackend::psnCredsExpired, this, [this]() {
+        psn_account_store->markNeedsSignIn(psn_account_store->activeId());
+    });
+
+    psn_browser_login = new PsnBrowserLogin(this);
+    connect(psn_browser_login, &PsnBrowserLogin::captured, this, [this](const QUrl &url) {
+        // Back to the front: the user was in the browser
+        this->window->requestActivate();
+        emit psnSignInCaptured(url);
+    });
+    connect(psn_browser_login, &PsnBrowserLogin::stopped, this, &QmlBackend::psnSignInStopped);
+
     const char *uri = "org.streetpea.chiaking";
+    qmlRegisterSingletonType(QUrl(QStringLiteral("qrc:/Theme.qml")), uri, 1, 0, "Theme");
     qmlRegisterSingletonInstance(uri, 1, 0, "Chiaki", this);
     qmlRegisterUncreatableType<QmlMainWindow>(uri, 1, 0, "ChiakiWindow", {});
     qmlRegisterUncreatableType<QmlSettings>(uri, 1, 0, "ChiakiSettings", {});
@@ -312,6 +342,8 @@ QmlBackend::QmlBackend(Settings *settings, QmlMainWindow *window)
 
     setConnectState(PsnConnectState::NotStarted);
     connect(settings_qml, &QmlSettings::audioVolumeChanged, this, &QmlBackend::updateAudioVolume);
+    // "Clear PSN Token" in the settings and expired credentials change these
+    connect(settings_qml, &QmlSettings::psnAuthTokenChanged, this, &QmlBackend::psnProfileChanged);
     connect(settings_qml, &QmlSettings::placeboChanged, window, &QmlMainWindow::updatePlacebo);
         connect(settings_qml,
             &QmlSettings::vSyncEnabledChanged,
@@ -1688,6 +1720,261 @@ void QmlBackend::enterPin(const QString &pin)
         session->SetLoginPIN(pin);
 }
 
+void QmlBackend::startPsnSignIn()
+{
+    // Watch first, so even a very quick redirect is seen
+    psn_browser_login->start(QUrl(QString::fromStdString(PSNAuth::REDIRECT_PAGE)));
+    // The user's own browser, as it is
+    QDesktopServices::openUrl(psnLoginUrl());
+}
+
+bool QmlBackend::psnSignedIn() const
+{
+    return !settings->GetPsnRefreshToken().isEmpty() && !settings->GetPsnAuthToken().isEmpty();
+}
+
+QString QmlBackend::psnOnlineId() const
+{
+    return psnSignedIn() ? settings->GetPsnOnlineId() : QString();
+}
+
+void QmlBackend::psnSignOut()
+{
+    const QString id = psn_account_store->activeId();
+    if (!id.isEmpty()) {
+        psnRemoveAccount(id);
+        return;
+    }
+    // Leftovers of an incomplete sign-in
+    settings_qml->setPsnRefreshToken(QString());
+    settings_qml->setPsnAuthToken(QString());
+    settings_qml->setPsnAuthTokenExpiry(QString());
+    settings_qml->setPsnAccountId(QString());
+    psnAccountChanged();
+}
+
+QString QmlBackend::psnBusyReason() const
+{
+    if (session)
+        return tr("Close the stream first.");
+    if (psn_requests > 0 || updating_psn_hosts)
+        return tr("PSN is still loading for the current account. Try again in a few seconds.");
+    return QString();
+}
+
+// The account in use changed: everything derived from it has to follow
+void QmlBackend::psnAccountChanged()
+{
+    psn_hosts.clear();
+    psn_nickname_hosts.clear();
+    emit hostsChanged();
+    emit settings_qml->psnAuthTokenChanged();
+    emit settings_qml->psnAuthTokenExpiryChanged();
+    emit settings_qml->psnAccountIdChanged();
+    emit psnTokenChanged();
+    emit psnProfileChanged();
+}
+
+QString QmlBackend::psnSwitchAccount(const QString &id)
+{
+    const QString busy = psnBusyReason();
+    if (!busy.isEmpty())
+        return busy;
+    if (!psn_account_store->activate(id))
+        return tr("This account needs to sign in again.");
+    settings->Sync();
+    psnAccountChanged();
+    refreshPsnToken();
+    return QString();
+}
+
+QString QmlBackend::psnRemoveAccount(const QString &id)
+{
+    const bool active = psn_account_store->activeId() == id;
+    if (active) {
+        const QString busy = psnBusyReason();
+        if (!busy.isEmpty())
+            return busy;
+    }
+    PsnAccountStore::Account account;
+    if (psn_account_store->find(id, account) && !account.picture.isEmpty())
+        QFile::remove(account.picture);
+    psn_account_store->remove(id);
+    settings->Sync();
+    if (active) {
+        psnAccountChanged();
+        refreshPsnToken();
+    } else {
+        emit psnProfileChanged();
+    }
+    return QString();
+}
+
+QVariantList QmlBackend::psnAccounts() const
+{
+    QVariantList result;
+    const QString active = psn_account_store->activeId();
+    for (const auto &account : psn_account_store->accounts()) {
+        QVariantMap entry;
+        entry["id"] = account.id;
+        entry["onlineId"] = account.online_id;
+        entry["picture"] = account.picture.isEmpty() ? QUrl() : QUrl::fromLocalFile(account.picture);
+        entry["ownPicture"] = account.own_picture;
+        entry["active"] = account.id == active;
+        entry["needsSignIn"] = account.needs_sign_in;
+        result.append(entry);
+    }
+    return result;
+}
+
+QUrl QmlBackend::psnPicture() const
+{
+    PsnAccountStore::Account account;
+    if (!psn_account_store->find(psn_account_store->activeId(), account) || account.picture.isEmpty())
+        return QUrl();
+    return QUrl::fromLocalFile(account.picture);
+}
+
+bool QmlBackend::savePsnPicture(const QString &account_id, const QImage &image, bool own)
+{
+    const QImage round = PsnProfile::roundPicture(image);
+    PsnAccountStore::Account account;
+    if (round.isNull() || !psn_account_store->find(account_id, account))
+        return false;
+    const QDir dir(QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)).filePath("avatars"));
+    if (!dir.mkpath("."))
+        return false;
+    // A new name each time, so the interface doesn't show a cached picture
+    const QString name = QString::fromLatin1(QCryptographicHash::hash(account_id.toUtf8(), QCryptographicHash::Sha1).toHex().left(16))
+        + "-" + QString::number(QDateTime::currentMSecsSinceEpoch()) + ".png";
+    const QString file = dir.filePath(name);
+    if (!round.save(file, "PNG"))
+        return false;
+    if (!account.picture.isEmpty())
+        QFile::remove(account.picture);
+    psn_account_store->setPicture(account_id, file, own);
+    emit psnProfileChanged();
+    return true;
+}
+
+QString QmlBackend::psnSetPicture(const QString &id, const QUrl &file)
+{
+    QImageReader reader(file.toLocalFile());
+    reader.setAutoTransform(true);
+    if (!savePsnPicture(id, reader.read(), true))
+        return tr("That file couldn't be used as a picture.");
+    return QString();
+}
+
+void QmlBackend::psnClearPicture(const QString &id)
+{
+    PsnAccountStore::Account account;
+    if (!psn_account_store->find(id, account))
+        return;
+    if (!account.picture.isEmpty())
+        QFile::remove(account.picture);
+    psn_account_store->setPicture(id, QString(), false);
+    // Lets the PSN avatar be fetched again
+    psn_avatar_tried.remove(id);
+    emit psnProfileChanged();
+    fetchPsnAvatar();
+}
+
+void QmlBackend::psnCopyText(const QString &text)
+{
+    QGuiApplication::clipboard()->setText(text);
+}
+
+void QmlBackend::fetchPsnAvatar(int source)
+{
+    const QString id = psn_account_store->activeId();
+    PsnAccountStore::Account account;
+    if (!psn_account_store->find(id, account) || !account.picture.isEmpty())
+        return;
+    if (source == 0) {
+        if (psn_avatar_tried.contains(id))
+            return;
+        psn_avatar_tried.insert(id);
+    }
+    QUrl address;
+    if (source == 0) {
+        const QString number = PsnProfile::numericAccountId(id);
+        if (number.isEmpty())
+            return;
+        address = QUrl(QStringLiteral("https://m.np.playstation.com/api/userProfile/v1/internal/users/%1/profiles").arg(number));
+    } else {
+        address = QUrl(QStringLiteral("https://us-prof.np.community.playstation.net/userProfile/v1/users/me/profile2"
+                                      "?fields=onlineId,avatarUrls&avatarSizes=xl,l,m"));
+    }
+    QNetworkRequest request(address);
+    request.setRawHeader("Authorization", "Bearer " + settings->GetPsnAuthToken().toUtf8());
+    // The token goes to this Sony host only
+    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
+    request.setTransferTimeout(10000);
+    QNetworkReply *reply = psn_network->get(request);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, id, source]() {
+        reply->deleteLater();
+        const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const QUrl picture = reply->error() == QNetworkReply::NoError
+            ? PsnProfile::avatarUrl(reply->readAll()) : QUrl();
+        PsnBrowserLogin::note(QStringLiteral("avatar source %1: HTTP %2, %3").arg(source + 1).arg(status)
+                                  .arg(picture.isValid() ? "picture found" : "no picture"));
+        if (picture.isValid())
+            downloadPsnAvatar(id, picture);
+        else if (source == 0 && psn_account_store->activeId() == id)
+            fetchPsnAvatar(1);
+    });
+}
+
+void QmlBackend::downloadPsnAvatar(const QString &account_id, const QUrl &url)
+{
+    // A public image address: no credentials are sent
+    QNetworkRequest request(url);
+    request.setTransferTimeout(15000);
+    QNetworkReply *reply = psn_network->get(request);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, account_id]() {
+        reply->deleteLater();
+        if (reply->error() != QNetworkReply::NoError)
+            return;
+        PsnAccountStore::Account account;
+        if (psn_account_store->find(account_id, account) && !account.own_picture)
+            savePsnPicture(account_id, QImage::fromData(reply->read(8 * 1024 * 1024)), false);
+    });
+}
+
+
+void QmlBackend::fetchPsnProfile()
+{
+    const QString token = settings->GetPsnAuthToken();
+    if (token.isEmpty() || !settings->GetPsnOnlineId().isEmpty())
+        return;
+    auto *requester = new JsonRequester(this);
+    const QString asked_for = psn_account_store->activeId();
+    connect(requester, &JsonRequester::requestFinished, this, [this, requester, asked_for](const QString &, const QJsonDocument &document) {
+        requester->deleteLater();
+        if (psn_account_store->activeId() != asked_for)
+            return;
+        const QJsonObject object = document.object();
+        PsnBrowserLogin::note(QStringLiteral("account response fields: ") + object.keys().join(QStringLiteral(", ")));
+        settings->SetPsnOnlineId(object.value(QStringLiteral("online_id")).toString());
+        psn_account_store->saveActive();
+        emit psnProfileChanged();
+    });
+    connect(requester, &JsonRequester::requestError, this, [requester](const QString &, const QString &error) {
+        requester->deleteLater();
+        PsnBrowserLogin::note(QStringLiteral("account details request failed: ") + error);
+    });
+    requester->makeGetRequest(QStringLiteral("%1/%2").arg(PSNAuth::TOKEN_URL, token),
+                              JsonRequester::generateBasicAuthHeader(PSNAuth::CLIENT_ID, PSNAuth::CLIENT_SECRET),
+                              QStringLiteral("application/json"));
+}
+
+void QmlBackend::cancelPsnSignIn()
+{
+    if (psn_browser_login)
+        psn_browser_login->cancel();
+}
+
 QUrl QmlBackend::psnLoginUrl() const
 {
     size_t duid_size = CHIAKI_DUID_STR_SIZE;
@@ -1710,12 +1997,27 @@ bool QmlBackend::handlePsnLoginRedirect(const QUrl &url)
         emit psnLoginAccountIdError("Redirect URL invalid");
         return false;
     }
+    psn_account_store->saveActive();
+    const QString previous = psn_account_store->activeId();
+    settings->SetPsnOnlineId(QString());
+    psn_requests++;
     PSNAccountID *psnId = new PSNAccountID(settings, this);
+    connect(psnId, &PSNAccountID::AccountIDResponse, this, [this]() {
+        psn_account_store->saveActive();
+        psnAccountChanged();
+        fetchPsnAvatar();
+    });
+    connect(psnId, &PSNAccountID::Finished, this, [this]() { psn_requests--; });
+    connect(psnId, &PSNAccountID::AccountIDError, this, [this, previous](const QString &, const QString &) {
+        psn_account_store->restore(previous);
+        psnAccountChanged();
+    });
     connect(psnId, &PSNAccountID::AccountIDResponse, this, [this, psnId](const QString &accountId) {
         emit psnLoginAccountIdDone(accountId);
     });
     connect(psnId, &PSNAccountID::AccountIDResponse, this, &QmlBackend::updatePsnHosts);
-    connect(psnId, &PSNAccountID::AccountIDError, [this](const QString &error) {
+    connect(psnId, &PSNAccountID::AccountIDError, this, [this](const QString &, const QString &error) {
+        PsnBrowserLogin::note(QStringLiteral("account ID request failed: ") + error);
         qCWarning(chiakiGui) << "Could not retrieve psn token or account Id!" << error;
         emit psnLoginAccountIdError(error);
     });
@@ -2548,13 +2850,31 @@ void QmlBackend::initPsnAuth(const QUrl &url, const QJSValue &callback)
             cb.call({QString("[E] Invalid code from redirect url."), false, true});
         return;
     }
+    // A sign-in overwrites the account in use: keep it, and bring it back on failure
+    psn_account_store->saveActive();
+    const QString previous = psn_account_store->activeId();
+    settings->SetPsnOnlineId(QString());
+    psn_requests++;
     PSNAccountID *psnId = new PSNAccountID(settings, this);
+    connect(psnId, &PSNAccountID::AccountIDResponse, this, [this]() {
+        psn_account_store->saveActive();
+        settings->Sync();
+        psnAccountChanged();
+        fetchPsnAvatar();
+    });
     connect(psnId, &PSNAccountID::AccountIDResponse, this, &QmlBackend::updatePsnHosts);
-    connect(psnId, &PSNAccountID::AccountIDError, this, [cb](const QString &error) {
+    connect(psnId, &PSNAccountID::Finished, this, [this]() { psn_requests--; });
+    connect(psnId, &PSNAccountID::AccountIDError, this, [this, previous](const QString &, const QString &) {
+        psn_account_store->restore(previous);
+        psnAccountChanged();
+    });
+    connect(psnId, &PSNAccountID::AccountIDError, this, [cb](const QString &, const QString &error) {
+        PsnBrowserLogin::note(QStringLiteral("token exchange failed: ") + error);
         if (cb.isCallable())
             cb.call({error, false, true});
     });
     connect(psnId, &PSNAccountID::AccountIDResponse, this, [cb]() {
+        PsnBrowserLogin::note(QStringLiteral("signed in: tokens saved"));
         if (cb.isCallable())
             cb.call({QString("[I] PSN Remote Connection Tokens Generated."), true, true});
     });
@@ -2573,7 +2893,15 @@ void QmlBackend::refreshAuth()
     connect(psnToken, &PSNToken::PSNTokenSuccess, this, []() {
         qCWarning(chiakiGui) << "PSN Remote Connection Tokens Refreshed.";
     });
+    psn_requests++;
+    connect(psnToken, &PSNToken::Finished, this, [this]() { psn_requests--; });
+    connect(psnToken, &PSNToken::PSNTokenSuccess, this, [this]() {
+        psn_account_store->saveActive();
+        emit psnProfileChanged();
+        fetchPsnAvatar();
+    });
     connect(psnToken, &PSNToken::PSNTokenSuccess, this, &QmlBackend::updatePsnHosts);
+    connect(psnToken, &PSNToken::PSNTokenSuccess, this, &QmlBackend::fetchPsnProfile);
     connect(psnToken, &PSNToken::Finished, psnToken, &QObject::deleteLater);
     QString refresh_token = settings->GetPsnRefreshToken();
     psnToken->RefreshPsnToken(std::move(refresh_token));
@@ -2662,8 +2990,11 @@ void QmlBackend::refreshPsnToken()
     QDateTime now = QDateTime::currentDateTime().addSecs(60);
     if (now >= expiry)
         refreshAuth();
-    else
+    else {
         updatePsnHosts();
+        fetchPsnProfile();
+        fetchPsnAvatar();
+    }
 }
 
 void PsnConnectionWorker::ConnectPsnConnection(StreamSession *session, const QString &duid, const bool &ps5)

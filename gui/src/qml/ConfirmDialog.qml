@@ -2,10 +2,14 @@ import QtQuick
 import QtQuick.Layouts
 import QtQuick.Controls
 import QtQuick.Controls.Material
+
+import org.streetpea.chiaking
 import "controls" as C
 
 Dialog {
     id: dialog
+    Overlay.modal: Rectangle { color: "#c4080b12" }
+    Material.background: Theme.panel
     property alias text: label.text
     property var callback
     property var rejectCallback
@@ -60,7 +64,7 @@ Dialog {
 
             Button {
                 text: qsTr("Yes")
-                Material.background: Material.accent
+                Material.background: Theme.action
                 flat: true
                 leftPadding: 50
                 onClicked: dialog.accept()
@@ -80,7 +84,7 @@ Dialog {
             }
 
             Button {
-                Material.background: Material.accent
+                Material.background: Theme.raised
                 text: qsTr("No")
                 flat: true
                 leftPadding: 50

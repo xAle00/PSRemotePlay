@@ -105,7 +105,7 @@ DialogView {
                             if(modelData.physicalButton.length > 0)
                                 modelData.physicalButton[0]
                         }
-                        Material.background: visualFocus ? Material.accent : undefined
+                        Material.background: visualFocus ? Theme.action : undefined
 
                         Component.onDestruction: {
                             if (visualFocus) {
@@ -194,7 +194,7 @@ DialogView {
                             if(modelData.physicalButton.length > 1)
                                 modelData.physicalButton[1]
                         }
-                        Material.background: visualFocus ? Material.accent : undefined
+                        Material.background: visualFocus ? Theme.action : undefined
 
                         Component.onDestruction: {
                             if (visualFocus) {

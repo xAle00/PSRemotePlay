@@ -8,6 +8,8 @@ import org.streetpea.chiaking
 
 Dialog {
     id: dialog
+    Overlay.modal: Rectangle { color: "#c4080b12" }
+    Material.background: Theme.panel
     property alias text: label.text
     property var remotePlay
     property var callback
@@ -71,7 +73,7 @@ Dialog {
 
             Button {
                 text: qsTr("Yes")
-                Material.background: Material.accent
+                Material.background: Theme.action
                 flat: true
                 leftPadding: 50
                 onClicked: dialog.accept()
@@ -91,7 +93,7 @@ Dialog {
             }
 
             Button {
-                Material.background: Material.accent
+                Material.background: Theme.raised
                 text: qsTr("No")
                 flat: true
                 leftPadding: 50
@@ -112,7 +114,7 @@ Dialog {
             }
 
             Button {
-                Material.background: Material.accent
+                Material.background: Theme.raised
                 text: qsTr("Remind Me Later")
                 flat: true
                 leftPadding: 50

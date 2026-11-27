@@ -1,5 +1,6 @@
 #include "jsonrequester.h"
 #include <QNetworkReply>
+#include <QRegularExpression>
 #include <QNetworkRequest>
 #include <QTimer>
 
@@ -69,7 +70,10 @@ void JsonRequester::onRequestFinished(QNetworkReply* reply) {
         emit requestFinished(url, jsonDocument);
     } else {
         const bool timedOut = reply->property("timed_out").toBool();
-        const QString errorString = timedOut ? QStringLiteral("Request timed out") : reply->errorString();
+        QString errorString = timedOut ? QStringLiteral("Request timed out") : reply->errorString();
+        // Qt quotes the address, which can contain a token
+        static const QRegularExpression address(QStringLiteral("https?://\S+"));
+        errorString.replace(address, QStringLiteral("<address>"));
         emit requestError(url, errorString, reply->error());
     }
 

@@ -8,7 +8,7 @@ Rectangle {
     id: view
     property bool allowClose: false
     property bool textVisible: false
-    color: "black"
+    color: Theme.dusk
 
     function stop() {
         if (!allowClose)
@@ -45,6 +45,8 @@ Rectangle {
         opacity: view.allowClose ? 1.0 : 0.0
         visible: opacity
         text: qsTr("Waiting for console...")
+        font.family: Theme.displayFont
+        font.pixelSize: Theme.headingText
 
         Behavior on opacity { NumberAnimation { duration: 250 } }
     }
@@ -57,12 +59,18 @@ Rectangle {
             bottom: parent.bottom
         }
 
-        BusyIndicator {
+        LightBar {
             id: spinner
-            anchors.centerIn: parent
-            width: 70
-            height: width
-            running: view.visible
+            // Just under the status message
+            anchors {
+                horizontalCenter: parent.horizontalCenter
+                top: parent.top
+                topMargin: 40
+            }
+            width: 260
+            height: 5
+            horizontal: true
+            breathing: view.visible
         }
         Label {
             id: closeMessageLabel

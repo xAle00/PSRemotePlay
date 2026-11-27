@@ -11,6 +11,8 @@
 #include <QThread>
 #include <QJSValue>
 #include <QSet>
+#include <QImage>
+#include <memory>
 #include <QUrl>
 #include <QFutureWatcher>
 #include <QFuture>
@@ -75,9 +77,18 @@ private:
     QString chrome_version;
 };
 #endif
+class PsnBrowserLogin;
+class PsnAccountStore;
+class QNetworkAccessManager;
+
 class QmlBackend : public QObject
 {
     Q_OBJECT
+    Q_PROPERTY(bool psnSignedIn READ psnSignedIn NOTIFY psnProfileChanged)
+    Q_PROPERTY(QString psnOnlineId READ psnOnlineId NOTIFY psnProfileChanged)
+    Q_PROPERTY(QUrl psnPicture READ psnPicture NOTIFY psnProfileChanged)
+    // Every saved account: {id, onlineId, picture, ownPicture, active, needsSignIn}
+    Q_PROPERTY(QVariantList psnAccounts READ psnAccounts NOTIFY psnProfileChanged)
     Q_PROPERTY(QmlMainWindow* window READ qmlWindow CONSTANT)
     Q_PROPERTY(QmlSettings* settings READ qmlSettings CONSTANT)
     Q_PROPERTY(StreamSession* session READ qmlSession NOTIFY sessionChanged)
@@ -122,6 +133,14 @@ public:
     bool discoveryEnabled() const;
     void setDiscoveryEnabled(bool enabled);
     void refreshAuth();
+    // For a sign-in saved before the name was kept
+    void fetchPsnProfile();
+    // Best effort: these addresses aren't documented and Sony may refuse them
+    void fetchPsnAvatar(int source = 0);
+    void downloadPsnAvatar(const QString &account_id, const QUrl &url);
+    bool savePsnPicture(const QString &account_id, const QImage &image, bool own);
+    void psnAccountChanged();
+    QString psnBusyReason() const;
 
     PsnConnectState connectState() const;
     void setConnectState(PsnConnectState connect_state);
@@ -201,6 +220,20 @@ public:
     Q_INVOKABLE void initPsnAuth(const QUrl &url, const QJSValue &callback);
     Q_INVOKABLE void psnCancel(bool stop_thread);
     Q_INVOKABLE void refreshPsnToken();
+    // Sign-in without copying addresses around; see PsnBrowserLogin
+    Q_INVOKABLE void startPsnSignIn();
+    Q_INVOKABLE void cancelPsnSignIn();
+    Q_INVOKABLE void psnSignOut();
+    // These return an empty string on success, else why it can't be done now
+    Q_INVOKABLE QString psnSwitchAccount(const QString &id);
+    Q_INVOKABLE QString psnRemoveAccount(const QString &id);
+    Q_INVOKABLE QString psnSetPicture(const QString &id, const QUrl &file);
+    Q_INVOKABLE void psnClearPicture(const QString &id);
+    Q_INVOKABLE void psnCopyText(const QString &text);
+    QVariantList psnAccounts() const;
+    QUrl psnPicture() const;
+    bool psnSignedIn() const;
+    QString psnOnlineId() const;
     Q_INVOKABLE void beginControllerMapping(bool reset_mapping);
     Q_INVOKABLE void creatingControllerMapping(bool creating_controller_mapping);
     Q_INVOKABLE void updateButton(int chiaki_button, QString physical_button, int new_index);
@@ -236,6 +269,7 @@ signals:
     void hostsChanged();
     void hiddenHostsChanged();
     void psnTokenChanged();
+    void psnProfileChanged();
     void psnCredsExpired();
     void autoConnectChanged();
     void wakeupStartInitiated();
@@ -249,6 +283,8 @@ signals:
     void registDialogRequested(const QString &host, bool ps5, const QString &duid);
     void psnLoginAccountIdDone(const QString &accountId);
     void psnLoginAccountIdError(const QString &error);
+    void psnSignInCaptured(const QUrl &url);
+    void psnSignInStopped(const QString &reason);
 
 private:
     struct DisplayServer {
@@ -285,6 +321,12 @@ private:
 
     Settings *settings = {};
     QmlSettings *settings_qml = {};
+    PsnBrowserLogin *psn_browser_login = {};
+    std::unique_ptr<PsnAccountStore> psn_account_store;
+    QNetworkAccessManager *psn_network = {};
+    // Token requests in flight; they write to the account in use when they end
+    int psn_requests = 0;
+    QSet<QString> psn_avatar_tried;
     QmlMainWindow *window = {};
     StreamSession *session = {};
     QThread *frame_thread = {};

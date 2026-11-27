@@ -10,6 +10,7 @@
 #include <QLoggingCategory>
 #include <deque>
 #include <atomic>
+#include <memory>
 
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -37,6 +38,7 @@ extern "C" {
 
 Q_DECLARE_LOGGING_CATEGORY(chiakiGui);
 
+class NvFrameGen;
 class Settings;
 class StreamSession;
 class QmlBackend;
@@ -57,6 +59,9 @@ class QmlMainWindow : public QWindow
 {
     Q_OBJECT
     Q_PROPERTY(bool hasVideo READ hasVideo NOTIFY hasVideoChanged)
+    // True while the interface draws its own title bar (Windows, outside streams)
+    Q_PROPERTY(bool customTitleBar READ customTitleBar NOTIFY customTitleBarChanged)
+    Q_PROPERTY(bool windowMaximized READ windowMaximized NOTIFY windowMaximizedChanged)
     Q_PROPERTY(int droppedFrames READ droppedFrames NOTIFY droppedFramesChanged)
     Q_PROPERTY(bool keepVideo READ keepVideo WRITE setKeepVideo NOTIFY keepVideoChanged)
     Q_PROPERTY(bool loadingTransitionComplete READ loadingTransitionComplete NOTIFY loadingTransitionCompleteChanged)
@@ -109,6 +114,9 @@ public:
     void setSettings(Settings *new_settings);
 
     bool hasVideo() const;
+    bool customTitleBar() const { return custom_title_bar; }
+    bool windowMaximized() const { return windowStates().testFlag(Qt::WindowMaximized); }
+    Q_INVOKABLE void toggleMaximized();
     int droppedFrames() const;
     void increaseDroppedFrames();
 
@@ -171,6 +179,8 @@ public slots:
 
 signals:
     void hasVideoChanged();
+    void customTitleBarChanged();
+    void windowMaximizedChanged();
     void droppedFramesChanged();
     void keepVideoChanged();
     void videoModeChanged();
@@ -266,6 +276,24 @@ private:
     void snapshotPendingFrame();
     bool handleShortcut(QKeyEvent *event);
     bool event(QEvent *event) override;
+#if defined(Q_OS_WIN)
+    bool nativeEvent(const QByteArray &event_type, void *message, qintptr *result) override;
+#endif
+    void initTitleBar();
+    void updateTitleBar();
+    // Which caption button is at a position: 0 minimize, 1 maximize, 2 close, -1 none
+    int captionButtonAt(const QPointF &position) const;
+    // Handles clicks on those buttons; true if the event was one
+    bool handleCaptionClick(QEvent *event);
+    bool custom_title_bar = false;
+    // True if the OS says there's nothing to draw on (minimized or zero sized),
+    // which can be ahead of what Qt reports. Safe to call from any thread.
+    bool nativeSurfaceEmpty() const;
+    std::atomic<void *> native_window{ nullptr };
+    // Set when the swapchain reports a surface with no area: failing to draw then
+    // says nothing about Vulkan, whatever Qt believes about the window
+    std::atomic<bool> surface_extent_empty{ false };
+    int pressed_caption_button = -1;
     QObject *focusObject() const override;
     void updateQueueDepthAverage(int depth);
     void updatePendingFrameAge(double age);
@@ -294,6 +322,9 @@ private:
     AVFrame *direct_pending_frame = nullptr;
     struct pl_frame direct_frame = {};
     QAtomicInteger<int> direct_frame_reset = 0;
+    // 2x frame generation; render thread only. Requires the direct frame path.
+    bool frame_generation_requested = false;
+    std::unique_ptr<NvFrameGen> frame_generation;
     uint64_t ts_start = 0;
     double queue_pts_origin = -1.0;
     double newest_queued_frame_pts = -1.0;

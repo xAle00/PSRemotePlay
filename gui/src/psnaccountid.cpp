@@ -1,4 +1,5 @@
 #include "psnaccountid.h"
+#include "psnbrowserlogin.h"
 #include "jsonrequester.h"
 
 #include <qjsonobject.h>
@@ -43,6 +44,9 @@ void PSNAccountID::handUserIDResponse(const QString& url, const QJsonDocument& j
     QString user_id = object.value("user_id").toString();
     QByteArray byte_representation = to_bytes_little_endian(std::stoll(user_id.toStdString()), 8);
     settings->SetPsnAccountId(byte_representation.toBase64());
+    // Field names only, never values: shows what the response offers
+    PsnBrowserLogin::note(QStringLiteral("account response fields: ") + object.keys().join(QStringLiteral(", ")));
+    settings->SetPsnOnlineId(object.value("online_id").toString());
     emit AccountIDResponse(byte_representation.toBase64());
     emit Finished();
 }

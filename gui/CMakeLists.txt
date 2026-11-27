@@ -44,6 +44,12 @@ set(SOURCE_FILES
 	src/qml/qml.qrc
 	include/qmlmainwindow.h
 	src/qmlmainwindow.cpp
+	include/framegen.h
+	src/framegen.cpp
+	include/psnbrowserlogin.h
+	src/psnbrowserlogin.cpp
+	include/psnaccounts.h
+	src/psnaccounts.cpp
 	include/qmlbackend.h
 	src/qmlbackend.cpp
 	include/qmlcontroller.h
@@ -140,6 +146,12 @@ if(NOT CHIAKI_ENABLE_FFMPEG_DECODER)
 endif()
 if(APPLE)
 	target_link_libraries(chiaki "-framework AVFoundation" "-framework IOKit")
+endif()
+if(WIN32)
+	# UI Automation: reads the redirect address during PSN sign-in
+	target_link_libraries(chiaki dwmapi ole32 oleaut32 uuid)
+	# The product name on Windows. Settings keep their original location.
+	set_target_properties(chiaki PROPERTIES OUTPUT_NAME riflesso)
 endif()
 
 # set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fanalyzer")

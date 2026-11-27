@@ -271,7 +271,7 @@ Item {
             Layout.alignment: Qt.AlignCenter
             Layout.preferredHeight: 60
             text: qsTr("Go to Home Screen")
-            Material.background: activeFocus ? parent.Material.accent : undefined
+            Material.background: activeFocus ? Theme.action : undefined
             Material.roundedScale: Material.SmallScale
             onClicked: Chiaki.sessionGoHome()
             Keys.onReturnPressed: clicked()
@@ -292,7 +292,7 @@ Item {
         checked: true
         opacity: networkIndicatorTimer.running ? 0.7 : 0.0
         visible: opacity
-        Material.background: Material.accent
+        Material.background: Theme.action
 
         Behavior on opacity { NumberAnimation { duration: 400 } }
 
@@ -958,7 +958,7 @@ Item {
                     text: qsTr("Sleep")
                     font.pixelSize: 24
                     Material.roundedScale: Material.SmallScale
-                    Material.background: activeFocus ? parent.Material.accent : undefined
+                    Material.background: activeFocus ? Theme.action : undefined
                     KeyNavigation.right: noButton
                     Keys.onReturnPressed: clicked()
                     Keys.onEscapePressed: sessionStopDialog.close()
@@ -977,7 +977,7 @@ Item {
                     text: qsTr("No")
                     font.pixelSize: 24
                     Material.roundedScale: Material.SmallScale
-                    Material.background: activeFocus ? parent.Material.accent : undefined
+                    Material.background: activeFocus ? Theme.action : undefined
                     KeyNavigation.left: sleepButton
                     Keys.onReturnPressed: clicked()
                     Keys.onEscapePressed: sessionStopDialog.close()
@@ -1023,7 +1023,7 @@ Item {
             anchors.fill: parent
             radius: 12
             color: Material.background
-            border.color: "#666666"
+            border.color: Theme.line
             border.width: 1
         }
 
@@ -1057,7 +1057,7 @@ Item {
                     text: qsTr("Sleep")
                     font.pixelSize: 24
                     Material.roundedScale: Material.SmallScale
-                    Material.background: activeFocus ? parent.Material.accent : undefined
+                    Material.background: activeFocus ? Theme.action : undefined
                     KeyNavigation.right: separateNoButton
                     Keys.onReturnPressed: clicked()
                     Keys.onEscapePressed: separateSessionStopWindow.visible = false
@@ -1075,7 +1075,7 @@ Item {
                     text: qsTr("No")
                     font.pixelSize: 24
                     Material.roundedScale: Material.SmallScale
-                    Material.background: activeFocus ? parent.Material.accent : undefined
+                    Material.background: activeFocus ? Theme.action : undefined
                     KeyNavigation.left: separateSleepButton
                     Keys.onReturnPressed: clicked()
                     Keys.onEscapePressed: separateSessionStopWindow.visible = false
@@ -1156,7 +1156,7 @@ Item {
             anchors.fill: parent
             radius: 12
             color: Material.background
-            border.color: "#666666"
+            border.color: Theme.line
             border.width: 1
         }
 

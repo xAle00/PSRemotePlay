@@ -2,6 +2,23 @@
   <qresource prefix="/">
     <file>qtquickcontrols2.conf</file>
     <file>Main.qml</file>
+    <file>Theme.qml</file>
+    <file>LightBar.qml</file>
+    <file>PadHint.qml</file>
+    <file>AccountAvatar.qml</file>
+    <file>AccountStage.qml</file>
+    <file>AccountTile.qml</file>
+    <file>PsnSignIn.qml</file>
+    <file>TitleBar.qml</file>
+    <file>CaptionButton.qml</file>
+    <file>NavButton.qml</file>
+    <file>ConsoleCard.qml</file>
+    <file>ConsoleSection.qml</file>
+    <file>QualityChip.qml</file>
+    <file>controls/SideTab.qml</file>
+    <file>controls/SlimScrollBar.qml</file>
+    <file>controls/FieldLabel.qml</file>
+    <file>controls/HintLabel.qml</file>
     <file>MainView.qml</file>
     <file>StreamView.qml</file>
     <file>StreamMenuWindow.qml</file>

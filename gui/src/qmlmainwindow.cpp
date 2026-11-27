@@ -1,4 +1,5 @@
 #include "qmlmainwindow.h"
+#include "framegen.h"
 #include "qmlbackend.h"
 #include "qmlsvgprovider.h"
 #include "chiaki/log.h"
@@ -6,6 +7,12 @@
 #include "streamsession.h"
 
 #include <qpa/qplatformnativeinterface.h>
+
+#if defined(Q_OS_WIN)
+#include <windows.h>
+#include <windowsx.h>
+#include <dwmapi.h>
+#endif
 
 #define PL_LIBAV_IMPLEMENTATION 0
 #include <libplacebo/utils/libav.h>
@@ -2618,6 +2625,8 @@ QmlMainWindow::~QmlMainWindow()
     }
 #endif
 
+    frame_generation.reset();
+
     if (pl_gpu gpu = placeboGpu()) {
         pl_unmap_avframe(gpu, &direct_frame);
         if (quick_tex)
@@ -2722,6 +2731,158 @@ void QmlMainWindow::updateWindowType(WindowType type)
         break;
     }
 }
+
+namespace {
+// Logical pixels; must match Theme.titleBarHeight and the three buttons in TitleBar.qml
+constexpr int kTitleBarHeight = 40;
+constexpr int kCaptionButtonWidth = 46;
+constexpr int kTitleBarButtonsWidth = 3 * kCaptionButtonWidth;
+}
+
+int QmlMainWindow::captionButtonAt(const QPointF &position) const
+{
+    if (!custom_title_bar || position.y() < 0 || position.y() >= kTitleBarHeight)
+        return -1;
+    const double from_left = position.x() - (width() - kTitleBarButtonsWidth);
+    if (from_left < 0 || from_left >= kTitleBarButtonsWidth)
+        return -1;
+    return static_cast<int>(from_left / kCaptionButtonWidth);
+}
+
+// Handled here, ahead of the interface, because a modal dialog would otherwise
+// swallow clicks on the window's own buttons
+bool QmlMainWindow::handleCaptionClick(QEvent *event)
+{
+    const auto type = event->type();
+    if (type != QEvent::MouseButtonPress && type != QEvent::MouseButtonRelease
+        && type != QEvent::MouseButtonDblClick)
+        return false;
+    auto *mouse = static_cast<QMouseEvent *>(event);
+    if (mouse->button() != Qt::LeftButton)
+        return false;
+    const int button = captionButtonAt(mouse->position());
+    if (type != QEvent::MouseButtonRelease) {
+        pressed_caption_button = button;
+        return button >= 0;
+    }
+    const int pressed = pressed_caption_button;
+    pressed_caption_button = -1;
+    if (pressed < 0)
+        return false;
+    // As in Windows, releasing elsewhere cancels
+    if (button == pressed) {
+        QMetaObject::invokeMethod(this, [this, pressed]() {
+            if (pressed == 0)
+                showMinimized();
+            else if (pressed == 1)
+                toggleMaximized();
+            else
+                close();
+        }, Qt::QueuedConnection);
+    }
+    return true;
+}
+
+void QmlMainWindow::toggleMaximized()
+{
+    if (windowMaximized())
+        showNormal();
+    else
+        showMaximized();
+}
+
+bool QmlMainWindow::nativeSurfaceEmpty() const
+{
+#if defined(Q_OS_WIN)
+    const HWND hwnd = static_cast<HWND>(native_window.load());
+    if (!hwnd)
+        return false;
+    RECT client = {};
+    return IsIconic(hwnd) || (GetClientRect(hwnd, &client) && (client.right <= 0 || client.bottom <= 0));
+#else
+    return false;
+#endif
+}
+
+void QmlMainWindow::initTitleBar()
+{
+#if defined(Q_OS_WIN)
+    native_window = reinterpret_cast<void *>(winId());
+#endif
+    connect(this, &QWindow::windowStateChanged, this, [this]() {
+        emit windowMaximizedChanged();
+        updateTitleBar();
+    });
+    connect(this, &QmlMainWindow::hasVideoChanged, this, &QmlMainWindow::updateTitleBar);
+    updateTitleBar();
+}
+
+void QmlMainWindow::updateTitleBar()
+{
+#if defined(Q_OS_WIN)
+    // During a stream the system caption comes back so nothing covers the video
+    const bool wanted = !has_video && !windowStates().testFlag(Qt::WindowFullScreen)
+        && !flags().testFlag(Qt::FramelessWindowHint);
+    if (wanted == custom_title_bar)
+        return;
+    custom_title_bar = wanted;
+    if (handle()) {
+        // Ask Windows to measure the frame again with the new setting
+        SetWindowPos(reinterpret_cast<HWND>(winId()), nullptr, 0, 0, 0, 0,
+                     SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+    emit customTitleBarChanged();
+#endif
+}
+
+#if defined(Q_OS_WIN)
+bool QmlMainWindow::nativeEvent(const QByteArray &event_type, void *message, qintptr *result)
+{
+    MSG *msg = static_cast<MSG *>(message);
+    if (!custom_title_bar || !msg || !msg->hwnd)
+        return QWindow::nativeEvent(event_type, message, result);
+    const HWND hwnd = msg->hwnd;
+    const UINT dpi = GetDpiForWindow(hwnd);
+    const int frame = GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+
+    if (msg->message == WM_NCCALCSIZE && msg->wParam) {
+        // Keep the system's side and bottom borders, give the caption to the client area
+        auto *params = reinterpret_cast<NCCALCSIZE_PARAMS *>(msg->lParam);
+        const LONG top = params->rgrc[0].top;
+        const LRESULT def = DefWindowProcW(hwnd, WM_NCCALCSIZE, msg->wParam, msg->lParam);
+        if (def != 0) {
+            *result = def;
+            return true;
+        }
+        // A maximized window hangs over the screen edge by the frame's thickness
+        params->rgrc[0].top = IsZoomed(hwnd) ? top + frame : top;
+        *result = 0;
+        return true;
+    }
+
+    if (msg->message == WM_NCHITTEST) {
+        const LRESULT def = DefWindowProcW(hwnd, WM_NCHITTEST, msg->wParam, msg->lParam);
+        if (def != HTCLIENT) {
+            *result = def;
+            return true;
+        }
+        POINT point = { GET_X_LPARAM(msg->lParam), GET_Y_LPARAM(msg->lParam) };
+        ScreenToClient(hwnd, &point);
+        RECT client = {};
+        GetClientRect(hwnd, &client);
+        const double scale = dpi / 96.0;
+        if (!IsZoomed(hwnd) && point.y < frame)
+            *result = HTTOP;
+        else if (point.y < kTitleBarHeight * scale && point.x < client.right - kTitleBarButtonsWidth * scale)
+            *result = HTCAPTION; // dragging, double click and snapping stay native
+        else
+            *result = HTCLIENT;
+        return true;
+    }
+
+    return QWindow::nativeEvent(event_type, message, result);
+}
+#endif
 
 bool QmlMainWindow::hasVideo() const
 {
@@ -2881,9 +3042,9 @@ void QmlMainWindow::setSettings(Settings *new_settings)
     QString profile = settings->GetCurrentProfile();
     qCCritical(chiakiGui) << "Current Profile: " << profile;
     if(profile.isEmpty())
-        QGuiApplication::setApplicationDisplayName("chiaki-ng");
+        QGuiApplication::setApplicationDisplayName("Riflesso");
     else
-        QGuiApplication::setApplicationDisplayName(QString("chiaki-ng:%1").arg(profile));
+        QGuiApplication::setApplicationDisplayName(QString("Riflesso: %1").arg(profile));
     this->setTitle(QGuiApplication::applicationDisplayName());
 }
 
@@ -2910,6 +3071,14 @@ void QmlMainWindow::show()
         QMetaObject::invokeMethod(quick_item, "showRendererFallbackDialog",
                                   Q_ARG(QVariant, QVariant::fromValue(reason)));
     }
+#if defined(Q_OS_WIN)
+    {
+        const BOOL dark = TRUE;
+        // DWMWA_USE_IMMERSIVE_DARK_MODE; ignored by Windows versions without it
+        DwmSetWindowAttribute(reinterpret_cast<HWND>(winId()), 20, &dark, sizeof(dark));
+    }
+#endif
+    initTitleBar();
     auto screen_size = QGuiApplication::primaryScreen()->availableSize();
     resize(screen_size);
 
@@ -2922,8 +3091,14 @@ void QmlMainWindow::show()
             setGeometry(settings->GetGeometry());
             showNormal();
         }
-        else
+        else {
+            // Where "restore" goes from the maximized window: centred, with room around it
+            const QRect available = QGuiApplication::primaryScreen()->availableGeometry();
+            QRect restored(QPoint(0, 0), available.size() * 0.75);
+            restored.moveCenter(available.center());
+            setGeometry(restored);
             showMaximized();
+        }
         setWindowAdjustable(true);
     }
 }
@@ -4834,8 +5009,8 @@ void QmlMainWindow::doneOpenGLContextCurrent()
 
 void QmlMainWindow::init(Settings *settings, bool exit_app_on_stream_exit)
 {
-    bypass_frame_queue = settings->GetDirectFrameMapping();
     render_backend = settings->GetRenderBackend();
+    frame_generation_requested = settings->GetFrameGeneration() && render_backend == RenderBackend::Vulkan;
     setSurfaceType(render_backend == RenderBackend::Vulkan ? QWindow::VulkanSurface : QWindow::OpenGLSurface);
     qparams = {};
     qparams.drift_compensation = 1e-3;
@@ -4954,7 +5129,7 @@ void QmlMainWindow::init(Settings *settings, bool exit_app_on_stream_exit)
             // The last launch closed before Vulkan showed a frame, which is how a crash inside the
             // Vulkan driver or a third-party Vulkan layer looks; keep OpenGL until switched back
             settings->SetRenderBackend(RenderBackend::OpenGL);
-            fallbackToOpenGL(tr("chiaki-ng closed while starting Vulkan last time, so it now uses OpenGL. "
+            fallbackToOpenGL(tr("Riflesso closed while starting Vulkan last time, so it now uses OpenGL. "
                                 "You can switch back under Settings > Video > Renderer Backend."));
             goto renderer_backend_ready;
         }
@@ -5033,6 +5208,27 @@ void QmlMainWindow::init(Settings *settings, bool exit_app_on_stream_exit)
             .opt_extensions = opt_dev_extensions,
             .num_opt_extensions = 4,
         };
+#if CHIAKI_ENABLE_NV_FRAMEGEN
+        const char *framegen_dev_extensions[] = {
+            VK_KHR_VIDEO_QUEUE_EXTENSION_NAME,
+            VK_KHR_VIDEO_DECODE_QUEUE_EXTENSION_NAME,
+            VK_KHR_VIDEO_DECODE_H264_EXTENSION_NAME,
+            VK_KHR_VIDEO_DECODE_H265_EXTENSION_NAME,
+            VK_NV_OPTICAL_FLOW_EXTENSION_NAME,
+        };
+        VkPhysicalDeviceOpticalFlowFeaturesNV optical_flow_features = {};
+        optical_flow_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_OPTICAL_FLOW_FEATURES_NV;
+        optical_flow_features.opticalFlow = VK_TRUE;
+        VkPhysicalDeviceFeatures2 framegen_features = {};
+        framegen_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+        framegen_features.pNext = &optical_flow_features;
+        if (frame_generation_requested) {
+            vulkan_params.extra_queues |= VK_QUEUE_OPTICAL_FLOW_BIT_NV;
+            vulkan_params.opt_extensions = framegen_dev_extensions;
+            vulkan_params.num_opt_extensions = 5;
+            vulkan_params.features = &framegen_features;
+        }
+#endif
         placebo_vulkan = pl_vulkan_create(placebo_log, &vulkan_params);
         if (!placebo_vulkan) {
             fallbackToOpenGL(QStringLiteral("Failed to create Vulkan device"));
@@ -5098,6 +5294,11 @@ vulkan_setup_done:
     }
 
 renderer_backend_ready:
+    // Vulkan may have fallen back to OpenGL, which can't generate frames
+    frame_generation_requested = frame_generation_requested && render_backend == RenderBackend::Vulkan;
+    // Frame generation interpolates between decoded frames, replacing the frame queue
+    bypass_frame_queue = settings->GetDirectFrameMapping() || frame_generation_requested;
+
     struct pl_cache_params cache_params = {
         .log = placebo_log,
         .max_total_size = 10 << 20, // 10 MB
@@ -5116,6 +5317,10 @@ renderer_backend_ready:
     );
 
     placebo_queue = pl_queue_create(placeboGpu());
+
+    // If this fails, frames are shown directly as they arrive
+    if (frame_generation_requested)
+        frame_generation = NvFrameGen::create(placebo_log, placebo_vulkan);
 
     if (render_backend == RenderBackend::Vulkan) {
         struct pl_vulkan_sem_params sem_params = {
@@ -5984,7 +6189,7 @@ void QmlMainWindow::createSwapchain()
                 << "result=" << err;
             handleVulkanDeviceLost(QStringLiteral("vkCreateSurfaceKHR returned VK_ERROR_DEVICE_LOST"));
         } else {
-            const bool surface_renderable = isExposed() && width() > 0 && height() > 0;
+            const bool surface_renderable = isExposed() && width() > 0 && height() > 0 && !nativeSurfaceEmpty() && !surface_extent_empty.load();
             const qint64 now_us = static_cast<qint64>(chiaki_time_now_monotonic_us());
             int failures = 0;
             qint64 failure_duration_us = 0;
@@ -6113,6 +6318,10 @@ void QmlMainWindow::resizeSwapchain()
         QMutexLocker locker(&placebo_swapchain_mutex);
         pl_swapchain_resize(placebo_swapchain, &new_swapchain_size.rwidth(), &new_swapchain_size.rheight());
     }
+    // A surface with no area can't back a texture; the next resize will retry
+    surface_extent_empty = new_swapchain_size.isEmpty();
+    if (new_swapchain_size.isEmpty())
+        return;
 
     if (quick_frame)
         endFrame();
@@ -6755,9 +6964,14 @@ void QmlMainWindow::render()
     const double present_interval_s = refresh_interval_s;
     const bool stream_active = stream_session_active.loadAcquire() != 0;
     const bool timer_owned_playback = stream_active && mixer_active;
+    // Only generate frames when the display can show twice the stream's rate
+    // (with some slack for 59.94/119.88 Hz modes), else they'd replace real ones
+    const bool frame_generation_active = frame_generation && frame_generation->healthy() &&
+        bypass_frame_queue && stream_active && stream_interval_s > 0.0 &&
+        refresh_rate * stream_interval_s >= 1.9;
     const double present_submit_interval_s = timer_owned_playback
         ? present_interval_s
-        : stream_interval_s;
+        : (frame_generation_active ? stream_interval_s * 0.5 : stream_interval_s);
     const qint64 present_interval_us = static_cast<qint64>(qMax(1.0, vsync_duration * 1000000.0) + 0.5);
     const bool pending_overflow_waiting = hasPendingFrameOverflow();
     const bool pending_frame_waiting = snapshotQueueDepth() >= effectiveQueueDepthLimit() || hasPendingFrame();
@@ -6780,6 +6994,24 @@ void QmlMainWindow::render()
     quint64 frame_mix_resets = 0;
     struct pl_frame direct_render_frame = {};
     const struct pl_frame *direct_frames[] = { &direct_render_frame };
+    struct pl_frame generated_frame = {};
+    // This pass shows a generated frame; the decoded one it leads to needs another
+    bool show_generated_frame = false;
+    // Scheduled however this pass ends, so a failed one doesn't strand the decoded
+    // frame. The present throttle spaces it half a source frame after this one.
+    struct DecodedFrameFollowUp
+    {
+        QmlMainWindow *window;
+        const bool &needed;
+        ~DecodedFrameFollowUp()
+        {
+            if (!needed)
+                return;
+            QMetaObject::invokeMethod(window, [window = window]() {
+                window->scheduleUpdate(true, UpdateRequestReason::PendingFrame);
+            }, Qt::QueuedConnection);
+        }
+    } decoded_frame_follow_up{this, show_generated_frame};
     // pl_frame_mix timestamps are float before libplacebo API 387 and double from it
     const std::remove_cv_t<std::remove_pointer_t<decltype(pl_frame_mix::timestamps)>> direct_timestamps[] = { 0 };
     if (bypass_frame_queue) {
@@ -6794,6 +7026,8 @@ void QmlMainWindow::render()
             pl_unmap_avframe(placeboGpu(), &direct_frame);
             direct_frame = {};
         }
+        if (frame_generation && (reset_direct_frame || !frame_generation_active))
+            frame_generation->reset();
         if (incoming) {
             pl_unmap_avframe(placeboGpu(), &direct_frame);
             direct_frame = {};
@@ -6806,10 +7040,14 @@ void QmlMainWindow::render()
                 direct_frame = {};
                 if (backend && backend->zeroCopy())
                     backend->disableZeroCopy();
+                if (frame_generation)
+                    frame_generation->reset();
+            } else if (frame_generation_active) {
+                show_generated_frame = frame_generation->process(direct_frame, &generated_frame);
             }
             av_frame_free(&incoming);
         }
-        direct_render_frame = direct_frame;
+        direct_render_frame = show_generated_frame ? generated_frame : direct_frame;
         frame_mix = {};
         frame_mix.num_frames = direct_frame.num_planes > 0 ? 1 : 0;
         frame_mix.frames = direct_frames;
@@ -6992,7 +7230,7 @@ void QmlMainWindow::render()
     {
         QMutexLocker locker(&placebo_swapchain_mutex);
         if (!pl_swapchain_start_frame(placebo_swapchain, &sw_frame)) {
-            const bool surface_renderable = isExposed() && width() > 0 && height() > 0;
+            const bool surface_renderable = isExposed() && width() > 0 && height() > 0 && !nativeSurfaceEmpty() && !surface_extent_empty.load();
             const qint64 now_us = static_cast<qint64>(chiaki_time_now_monotonic_us());
             int failures = 0;
             qint64 failure_duration_us = 0;
@@ -7703,6 +7941,8 @@ bool QmlMainWindow::nvidiaCard() const
 
 bool QmlMainWindow::event(QEvent *event)
 {
+    if (handleCaptionClick(event))
+        return true;
     switch (event->type()) {
     case QEvent::MouseMove:
     case QEvent::MouseButtonPress:

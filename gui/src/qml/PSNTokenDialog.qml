@@ -1,426 +1,380 @@
+import QtCore
 import QtQuick
 import QtQuick.Layouts
 import QtQuick.Controls
 import QtQuick.Controls.Material
+import QtQuick.Dialogs
 
 import org.streetpea.chiaking
 
 import "controls" as C
 
+// PSN accounts: the saved ones, which is in use, and adding another
 DialogView {
     id: dialog
-    property var psnurl
     property var expired
-    property bool closing: false
+    property bool signingIn: false
+    // Which tile the page describes; choosing one doesn't switch to it. The
+    // position after the last account is the "Add account" tile.
+    property int selectedIndex: 0
+    property bool signingInAgain: false
+    property string notice: ""
+    readonly property var accounts: Chiaki.psnAccounts
+    readonly property bool addSelected: selectedIndex >= accounts.length
+    readonly property var selected: addSelected || selectedIndex < 0 ? null : accounts[selectedIndex]
+    readonly property bool hideNames: !!Chiaki.settings.streamerMode
+
+    navSection: "account"
     title: {
-        if(expired)
-            qsTr("Credentials Expired: Refresh PSN Remote Connection")
-        else
-            qsTr("Setup Automatic PSN Remote Connection")
+        if (!signingIn)
+            return qsTr("Accounts");
+        if (signingInAgain || expired)
+            return qsTr("Sign in again");
+        return accounts.length > 0 ? qsTr("Add an account") : qsTr("PlayStation Network");
     }
-    buttonText: qsTr("Setup")
-    buttonEnabled: url.text.trim()
+    header: expired ? qsTr("Your PSN sign-in expired") : ""
     buttonVisible: false
-    onAccepted: {
-        logDialog.open()
-        Chiaki.initPsnAuth(url.text.trim(), function(msg, ok, done) {
-            if(ok)
-                Chiaki.settings.remotePlayAsk = false;
-            if (!done)
-                logArea.text += msg + "\n";
-            else
-            {
-                logArea.text += msg + "\n";
-                logDialog.standardButtons = Dialog.Close;
+
+    function nameOf(account, index) {
+        if (!account)
+            return "";
+        if (hideNames)
+            return qsTr("Account %1").arg(index + 1);
+        return account.onlineId || qsTr("PSN account %1").arg(index + 1);
+    }
+
+    function statusOf(account) {
+        if (!account)
+            return "";
+        if (account.needsSignIn)
+            return qsTr("Sign in needed");
+        return account.active ? qsTr("In use") : qsTr("Saved");
+    }
+
+    function selectActive() {
+        for (let i = 0; i < accounts.length; ++i) {
+            if (accounts[i].active) {
+                selectedIndex = i;
+                return;
             }
-        });
-    }
-    StackView.onActivated: {
-        Chiaki.settings.remotePlayAsk = true;
-        nativeTokenForm.visible = true;
-        nativeTokenForm.forceActiveFocus(Qt.TabFocusReason);
-        if(Qt.platform.os == "linux" || Qt.platform.os == "osx")
-            extBrowserButton.clicked();
-    }
-    function close() {
-        if(webView.web)
-        {
-            dialog.closing = true;
-            if(Chiaki.settings.remotePlayAsk)
-                reloadTimer.start();
-            else
-                cacheClearTimer.start();
         }
-        else
-            root.closeDialog();
+        selectedIndex = 0;
+    }
+
+    function startSignIn(again) {
+        notice = "";
+        signingInAgain = !!again;
+        signingIn = true;
+        Chiaki.settings.remotePlayAsk = true;
+        signIn.phase = "ready";
+        Qt.callLater(signIn.focusMain);
+    }
+
+    function showAccounts() {
+        Chiaki.cancelPsnSignIn();
+        signingIn = false;
+        selectActive();
+        Qt.callLater(() => primaryButton.forceActiveFocus(Qt.TabFocusReason));
+    }
+
+    // Left and right walk the tiles, like the consoles on the home page
+    function step(delta) {
+        if (!signingIn && accounts.length > 0) {
+            const count = accounts.length + 1;
+            selectedIndex = (selectedIndex + delta + count) % count;
+            notice = "";
+        }
+    }
+
+    Component.onCompleted: {
+        signingIn = accounts.length === 0 || !!expired;
+        selectActive();
+    }
+
+    StackView.onActivated: {
+        if (signingIn) {
+            Chiaki.settings.remotePlayAsk = true;
+            // After DialogView has had its own go at placing the focus
+            Qt.callLater(signIn.focusMain);
+        } else {
+            Qt.callLater(() => primaryButton.forceActiveFocus(Qt.TabFocusReason));
+        }
     }
 
     Item {
-        Item {
-            id: nativeTokenForm
-            visible: false
-            Keys.onPressed: (event) => {
-                if (event.modifiers)
-                    return;
-                switch (event.key) {
-                case Qt.Key_PageUp:
-                    reloadButton.clicked();
-                    event.accepted = true;
-                    break;
-                case Qt.Key_PageDown:
-                    extBrowserButton.clicked();
-                    event.accepted = true;
-                    break;
-                }
-            }
-            anchors.fill: parent
-            ToolBar {
-                id: psnTokenToolbar
-                anchors {
-                    top: parent.top
-                    left: parent.left
-                    right: parent.right
-                }
-                height: 80
+        Keys.onLeftPressed: dialog.step(-1)
+        Keys.onRightPressed: dialog.step(1)
 
-                RowLayout {
-                    anchors {
-                        fill: parent
-                        leftMargin: 10
-                        rightMargin: 10
-                    }
-                    Button {
-                        id: reloadButton
-                        Layout.fillHeight: true
-                        Layout.preferredWidth: 350
-                        flat: true
-                        text: "reload + clear cookies"
-                        Image {
-                            anchors {
-                                left: parent.left
-                                verticalCenter: parent.verticalCenter
-                                leftMargin: 12
-                            }
-                            width: 28
-                            height: 28
-                            sourceSize: Qt.size(width, height)
-                            source: "qrc:/icons/l1.svg"
-                        }
-                        onClicked: reloadTimer.start()
-                        Material.roundedScale: Material.SmallScale
-                        focusPolicy: Qt.NoFocus
-                    }
-                    ProgressBar {
-                        id: browserProgresss
-                        Layout.fillHeight: true
-                        Layout.preferredWidth: 300
-                        from: 0
-                        to: 100
-                        value: webView.web.loadProgress
-                        Material.roundedScale: Material.SmallScale
-                        focusPolicy: Qt.NoFocus
-                    }
-                    Button {
-                        id: extBrowserButton
-                        Layout.fillHeight: true
-                        Layout.preferredWidth: 300
-                        flat: true
-                        Image {
-                            anchors {
-                                left: parent.left
-                                verticalCenter: parent.verticalCenter
-                                leftMargin: 12
-                            }
-                            width: 28
-                            height: 28
-                            sourceSize: Qt.size(width, height)
-                            source: "qrc:/icons/r1.svg"
-                        }
-                        focusPolicy: Qt.NoFocus
-                        text: "Use external browser"
-                        onClicked: {
-                            nativeTokenForm.visible = false;
-                            psnTokenToolbar.visible = false;
-                            nativeErrorGrid.visible = false;
-                            webView.visible = false;
-                            linkgrid.visible = true;
-                            dialog.buttonVisible = true;
-                            psnurl = Chiaki.openPsnLink();
-                            if(psnurl)
-                            {
-                                openurl.selectAll();
-                                openurl.copy();
-                            }
-                            pasteUrl.forceActiveFocus(Qt.TabFocusReason);
-                        }
-                    }
-                }
-            }
-            Timer {
-                id: reloadTimer
-                interval: 0
-                running: false
-                onTriggered: {
-                    Chiaki.clearCookies(webView.web.profile);
-                    webView.web.profile.clearHttpCache();
-                }
-            }
-
-            Timer {
-                id: cacheClearTimer
-                interval: 0
-                running: false
-                onTriggered: {
-                    webView.web.profile.clearHttpCache();
-                }
-            }
-
-            GridLayout {
-                id: nativeErrorGrid
-                visible: false
-                anchors {
-                    top: psnTokenToolbar.bottom
-                    left: parent.left
-                    right: parent.right
-                    topMargin: 50
-                }
-                columns: 2
-                rowSpacing: 10
-                columnSpacing: 20
-                Label {
-                    id: nativeErrorHeader
-                    text: "Retrieving PSN account ID failed with error: "
-                    Layout.fillHeight: true
-                    Layout.preferredWidth: 400
-                    Layout.leftMargin: 20
-                }
-
-                Label {
-                    id: nativeErrorLabel
-                    Layout.fillHeight: true
-                    Layout.preferredWidth: 400
-                    Layout.leftMargin: 20
-                }
-
-                Label {
-                    id: retryButton
-                    text: "Retry process"
-                    Layout.fillHeight: true
-                    Layout.preferredWidth: 300
-                    Layout.leftMargin: 20
-                }
-                C.Button {
-                    firstInFocusChain: true
-                    lastInFocusChain: true
-                    text: "Retry"
-                    onClicked: {
-                        nativeErrorGrid.visible = false;
-                        nativeErrorLabel.text = "";
-                        nativeErrorLabel.visible = false;
-                        webView.visible = true;
-                        webView.web.url = Chiaki.psnLoginUrl();
-                    }
-                    Layout.preferredWidth: 200
-                    Layout.fillHeight: true
-                    Layout.leftMargin: 20
-                }
-            }
-            Item {
-                id: webView
-                property Item web: null
-                anchors {
-                    top: psnTokenToolbar.bottom
-                    bottom: parent.bottom
-                    left: parent.left
-                    right: parent.right
-                    leftMargin: 10
-                    rightMargin: 10
-                }
-                property bool started: false
-                Component.onCompleted: {
-                    try {
-                        web = Qt.createQmlObject("
-                        import QtWebEngine
-                        import QtQuick.Controls
-                        import org.streetpea.chiaking
-                        WebEngineView {
-                            profile {
-                                offTheRecord: false
-                                storageName: 'psn-token'
-                                onClearHttpCacheCompleted: {
-                                    if(dialog.closing)
-                                        root.closeDialog();
-                                    else
-                                        webView.web.reload();
-                                }
-                            }
-                            settings {
-                                // Load larger touch icons
-                                touchIconsEnabled: true
-                                localContentCanAccessRemoteUrls: true
-                            }
-
-                            onContextMenuRequested: (request) => request.accepted = true;
-                            onNavigationRequested: (request) => {
-                                if (Chiaki.checkPsnRedirectURL(request.url)) {
-                                    logDialog.open()
-                                    Chiaki.initPsnAuth(request.url, function(msg, ok, done) {
-                                        if (!done)
-                                            logArea.text += msg + '\n';
-                                        else
-                                        {
-                                            logArea.text += msg + '\n';
-                                            logDialog.standardButtons = Dialog.Close;
-                                        }
-                                    });
-                                    request.reject();
-                                }
-                                else
-                                    request.accept();
-                            }
-                            onCertificateError: console.error(error.description);
-                        }", webView, "webView");
-                        Chiaki.setWebEngineHints(web.profile);
-                        web.url = Chiaki.psnLoginUrl();
-                        web.anchors.fill = webView;
-                    } catch (error) {
-                        console.error('Create webengine view failed with error:' + error);
-                        extBrowserButton.clicked();
-                    }
-                }
-            }
+        FileDialog {
+            id: pictureDialog
+            property string accountId
+            title: qsTr("Choose a picture")
+            currentFolder: StandardPaths.standardLocations(StandardPaths.PicturesLocation)[0]
+            nameFilters: [qsTr("Pictures (*.png *.jpg *.jpeg *.bmp *.webp)")]
+            onAccepted: dialog.notice = Chiaki.psnSetPicture(accountId, selectedFile)
         }
-        GridLayout {
-            id: linkgrid
-            visible: false
-            anchors {
-                top: parent.top
-                horizontalCenter: parent.horizontalCenter
-                topMargin: 50
-            }
-            columns: 2
-            rowSpacing: 10
-            columnSpacing: 20
 
-            Label {
-                text: qsTr("Open Web Browser with copied URL")
-                visible: psnurl
-            }
+        // ---- Signing in
+        Item {
+            anchors.fill: parent
+            visible: dialog.signingIn
 
-            TextField {
-                id: openurl
-                text: psnurl
-                echoMode: Chiaki.settings.streamerMode ? TextInput.Password : TextInput.Normal
-                visible: false
-                Layout.preferredWidth: 400
+            PsnSignIn {
+                id: signIn
+                anchors.fill: parent
+                onRedirectReceived: (url) => {
+                    Chiaki.initPsnAuth(url, function(message, ok, done) {
+                        if (!done)
+                            return;
+                        if (ok) {
+                            Chiaki.settings.remotePlayAsk = false;
+                            signIn.succeeded();
+                        } else {
+                            signIn.failed(message);
+                        }
+                    });
+                }
+                onFinished: {
+                    dialog.expired = false;
+                    dialog.showAccounts();
+                }
             }
 
             C.Button {
-                id: copyUrl
-                text: qsTr("Click to Re-Copy URL")
-                onClicked: {
-                    openurl.selectAll()
-                    openurl.copy()
+                anchors {
+                    horizontalCenter: parent.horizontalCenter
+                    bottom: parent.bottom
+                    bottomMargin: 24
                 }
-                KeyNavigation.priority: KeyNavigation.BeforeItem
-                KeyNavigation.up: copyUrl
-                KeyNavigation.down: url
-                visible: psnurl
-            }
-
-            Label {
-                text: qsTr("Redirect URL from Web Browser")
-            }
-
-            TextField {
-                id: url
-                echoMode: Chiaki.settings.streamerMode ? TextInput.Password : TextInput.Normal
-                Layout.preferredWidth: 400
-                KeyNavigation.priority: {
-                    if(readOnly)
-                        KeyNavigation.BeforeItem
-                    else
-                        KeyNavigation.AfterItem
-                }
-                KeyNavigation.up: {
-                    if(psnurl)
-                        copyUrl
-                    else
-                        url
-                }
-                KeyNavigation.down: url
-                KeyNavigation.right: pasteUrl
-                C.Button {
-                    id: pasteUrl
-                    text: qsTr("Click to Paste URL")
-                    anchors {
-                        left: parent.right
-                        verticalCenter: parent.verticalCenter
-                        leftMargin: 10
-                    }
-                    onClicked: url.paste()
-                    KeyNavigation.priority: KeyNavigation.BeforeItem
-                    KeyNavigation.left: url
-                    KeyNavigation.up: {
-                        if(psnurl)
-                            copyUrl
-                        else
-                            pasteUrl
-                    }
-                    KeyNavigation.down: pasteUrl
-                }
+                flat: true
+                visible: dialog.accounts.length > 0 && signIn.phase !== "working" && signIn.phase !== "done"
+                text: qsTr("Back to accounts")
+                focusPolicy: Qt.NoFocus
+                onClicked: dialog.showAccounts()
             }
         }
 
-        Item {
-            Dialog {
-                id: logDialog
-                parent: Overlay.overlay
-                x: Math.round((root.width - width) / 2)
-                y: Math.round((root.height - height) / 2)
-                title: qsTr("Create PSN Automatic Remote Connection Token")
-                modal: true
-                closePolicy: Popup.NoAutoClose
-                standardButtons: Dialog.Cancel
-                Material.roundedScale: Material.MediumScale
-                onOpened: logArea.forceActiveFocus(Qt.TabFocusReason)
-                onClosed: root.showMainView();
+        // ---- The saved accounts
+        ColumnLayout {
+            anchors {
+                fill: parent
+                leftMargin: Theme.pagePadding
+                rightMargin: Theme.pagePadding
+                topMargin: 16
+                bottomMargin: 16
+            }
+            visible: !dialog.signingIn
+            spacing: 14
 
-                Flickable {
-                    id: logFlick
-                    implicitWidth: 600
-                    implicitHeight: 400
-                    clip: true
-                    contentWidth: logArea.contentWidth
-                    contentHeight: logArea.contentHeight
-                    flickableDirection: Flickable.AutoFlickIfNeeded
-                    ScrollBar.vertical: ScrollBar {
-                        id: logScrollbar
-                        policy: ScrollBar.AlwaysOn
-                        visible: logFlick.contentHeight > logFlick.implicitHeight
-                    }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 16
 
-                    Label {
-                        id: logArea
-                        width: logFlick.width
-                        wrapMode: TextEdit.Wrap
-                        Keys.onReturnPressed: if (logDialog.standardButtons == Dialog.Close) logDialog.close()
-                        Keys.onEscapePressed: logDialog.close()
-                        Keys.onPressed: (event) => {
-                            switch (event.key) {
-                            case Qt.Key_Up:
-                                if(logScrollbar.position > 0.001)
-                                    logFlick.flick(0, 500);
-                                event.accepted = true;
-                                break;
-                            case Qt.Key_Down:
-                                if(logScrollbar.position < 1.0 - logScrollbar.size - 0.001)
-                                    logFlick.flick(0, -500);
-                                event.accepted = true;
-                                break;
-                            }
+                Label {
+                    Layout.fillWidth: true
+                    text: dialog.addSelected ? qsTr("Another account") : dialog.nameOf(dialog.selected, dialog.selectedIndex)
+                    elide: Text.ElideRight
+                    font.family: Theme.displayFont
+                    font.pixelSize: 38
+                    font.weight: Font.DemiBold
+                }
+
+                Rectangle {
+                    visible: !dialog.addSelected
+                    implicitWidth: pill.implicitWidth + 32
+                    implicitHeight: 36
+                    radius: 18
+                    color: Theme.panel
+                    Row {
+                        id: pill
+                        anchors.centerIn: parent
+                        spacing: 10
+                        Rectangle {
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 9
+                            height: 9
+                            radius: 4.5
+                            color: accountStage.stateColor
+                        }
+                        Text {
+                            text: dialog.statusOf(dialog.selected)
+                            color: Theme.ink
+                            font.family: Theme.textFont
+                            font.pixelSize: Theme.smallText
+                            font.weight: Font.DemiBold
                         }
                     }
+                }
+            }
+
+            AccountStage {
+                id: accountStage
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                Layout.minimumHeight: 110
+                name: dialog.hideNames ? "" : (dialog.selected ? dialog.selected.onlineId : "")
+                picture: !dialog.hideNames && dialog.selected ? dialog.selected.picture : ""
+                inUse: !!dialog.selected && dialog.selected.active
+                attention: !!dialog.selected && dialog.selected.needsSignIn
+            }
+
+            Label {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                color: dialog.notice ? Theme.rest : Theme.muted
+                font.pixelSize: Theme.smallText
+                text: {
+                    if (dialog.notice)
+                        return dialog.notice;
+                    if (!dialog.selected)
+                        return qsTr("Sign in with one more PlayStation account. The ones you've saved stay here.");
+                    if (dialog.selected.needsSignIn)
+                        return qsTr("Sony no longer accepts this sign-in. Sign in again to use the account.");
+                    if (dialog.selected.active)
+                        return qsTr("Consoles on this account can register automatically and be reached away from home.");
+                    return qsTr("Switch to this account to see its consoles. Registered consoles stay on this PC.");
+                }
+            }
+
+            // What can be done with the selected account
+            Flow {
+                Layout.fillWidth: true
+                spacing: 10
+
+                C.Button {
+                    id: primaryButton
+                    width: 230
+                    height: 48
+                    primary: true
+                    firstInFocusChain: true
+                    text: {
+                        if (!dialog.selected)
+                            return qsTr("Add account");
+                        if (dialog.selected.needsSignIn)
+                            return qsTr("Sign in again");
+                        return dialog.selected.active ? qsTr("Go to consoles") : qsTr("Use this account");
+                    }
+                    lastInFocusChain: !dialog.selected
+                    onClicked: {
+                        if (!dialog.selected)
+                            dialog.startSignIn(false);
+                        else if (dialog.selected.needsSignIn)
+                            dialog.startSignIn(true);
+                        else if (dialog.selected.active)
+                            root.showMainView();
+                        else
+                            dialog.notice = Chiaki.psnSwitchAccount(dialog.selected.id);
+                    }
+                }
+
+                C.Button {
+                    height: 48
+                    visible: !!dialog.selected
+                    text: qsTr("Change picture")
+                    onClicked: {
+                        pictureDialog.accountId = dialog.selected.id;
+                        pictureDialog.open();
+                    }
+                }
+
+                C.Button {
+                    height: 48
+                    flat: true
+                    visible: !!dialog.selected && dialog.selected.ownPicture
+                    text: qsTr("Remove picture")
+                    onClicked: Chiaki.psnClearPicture(dialog.selected.id)
+                }
+
+                C.Button {
+                    height: 48
+                    flat: true
+                    // The account ID is what manual registration asks for
+                    visible: !!dialog.selected
+                    text: qsTr("Copy account ID")
+                    onClicked: {
+                        Chiaki.psnCopyText(dialog.selected.id);
+                        dialog.notice = qsTr("Account ID copied.");
+                    }
+                }
+
+                C.Button {
+                    height: 48
+                    flat: true
+                    lastInFocusChain: true
+                    visible: !!dialog.selected
+                    text: qsTr("Sign out and remove")
+                    onClicked: {
+                        const id = dialog.selected.id;
+                        const name = dialog.nameOf(dialog.selected, dialog.selectedIndex);
+                        root.showConfirmDialog(qsTr("Remove account"),
+                            qsTr("Sign out of %1 and remove it from this PC?").arg(name), () => {
+                                dialog.notice = Chiaki.psnRemoveAccount(id);
+                                dialog.selectActive();
+                                if (dialog.accounts.length === 0)
+                                    dialog.startSignIn(false);
+                            });
+                    }
+                }
+            }
+
+            ListView {
+                id: strip
+                function reveal() {
+                    if (dialog.addSelected)
+                        positionViewAtEnd();
+                    else
+                        positionViewAtIndex(dialog.selectedIndex, ListView.Contain);
+                }
+                onWidthChanged: Qt.callLater(reveal)
+                Connections {
+                    target: dialog
+                    function onSelectedIndexChanged() {
+                        Qt.callLater(strip.reveal);
+                    }
+                }
+                Layout.fillWidth: true
+                Layout.preferredHeight: 72
+                orientation: ListView.Horizontal
+                spacing: 12
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                model: dialog.accounts
+                currentIndex: dialog.selectedIndex
+                delegate: AccountTile {
+                    required property var modelData
+                    required property int index
+                    title: dialog.nameOf(modelData, index)
+                    status: dialog.statusOf(modelData)
+                    picture: dialog.hideNames ? "" : modelData.picture
+                    inUse: modelData.active
+                    attention: modelData.needsSignIn
+                    selected: index === dialog.selectedIndex
+                    onClicked: {
+                        dialog.selectedIndex = index;
+                        dialog.notice = "";
+                    }
+                }
+                footer: Item {
+                    width: addTile.width + (dialog.accounts.length > 0 ? 12 : 0)
+                    height: addTile.height
+                    AccountTile {
+                        id: addTile
+                        anchors.right: parent.right
+                        isAdd: true
+                        title: qsTr("Add account")
+                        selected: dialog.addSelected
+                        onClicked: dialog.startSignIn(false)
+                    }
+                }
+            }
+
+            RowLayout {
+                spacing: 8
+                visible: dialog.accounts.length > 0
+                Label {
+                    text: qsTr("Left and right choose a tile.")
+                    color: Theme.faint
+                    font.pixelSize: 12
                 }
             }
         }

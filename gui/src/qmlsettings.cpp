@@ -976,6 +976,19 @@ int QmlSettings::placeboFrameMixer() const
 {
     return static_cast<int>(settings->GetPlaceboFrameMixer());
 }
+bool QmlSettings::frameGeneration() const
+{
+    return settings->GetFrameGeneration();
+}
+
+void QmlSettings::setFrameGeneration(bool enabled)
+{
+    if (enabled == settings->GetFrameGeneration())
+        return;
+    settings->SetFrameGeneration(enabled);
+    emit frameGenerationChanged();
+}
+
 bool QmlSettings::directFrameMapping() const
 {
     return settings->GetDirectFrameMapping();
@@ -1970,6 +1983,7 @@ void QmlSettings::refreshAllKeys()
 void QmlSettings::refreshAllPlaceboKeys()
 {
     emit directFrameMappingChanged();
+    emit frameGenerationChanged();
     emit placeboUpscalerChanged();
     emit placeboPlaneUpscalerChanged();
     emit placeboDownscalerChanged();

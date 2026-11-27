@@ -80,7 +80,7 @@ Window {
 
         Rectangle {
             anchors.fill: parent
-            color: "#2b2b2b"
+            color: Theme.panel
         }
 
         RowLayout {
