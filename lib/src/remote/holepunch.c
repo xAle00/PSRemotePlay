@@ -27,6 +27,9 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
+// Winsock 2 first: iphlpapi.h only declares GetAdaptersAddresses() with it
+#include <winsock2.h>
+#include <ws2tcpip.h>
 #include <windows.h>
 #include <iphlpapi.h>
 #elif defined(__SWITCH__)
@@ -3699,11 +3702,86 @@ cleanup:
  * @param local_console_candidate A local console candidate.
  * @return The IP address of the client on the local network, or NULL if the IP address could not be retrieved. Needs to be freed by the caller.
 */
+#ifdef _WIN32
+/**
+ * The address of the adapter that is really on the local network: a physical
+ * Ethernet or Wi-Fi adapter that is up and has a default gateway, taking the one
+ * Windows prefers if there are several.
+ *
+ * Virtual adapters (Hyper-V, WSL, VMware, VirtualBox) also report themselves as
+ * Ethernet but have no gateway, and VPN tunnels have another interface type.
+ * Offering one of their addresses leaves the console unable to reach this PC.
+ */
+static bool get_gateway_adapter_addr(ChiakiLog *log, char *out, size_t out_len)
+{
+    const ULONG flags = GAA_FLAG_INCLUDE_GATEWAYS | GAA_FLAG_SKIP_ANYCAST
+        | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+    ULONG size = 16 * 1024;
+    IP_ADAPTER_ADDRESSES *adapters = NULL;
+    ULONG result = ERROR_BUFFER_OVERFLOW;
+    for(int attempt = 0; attempt < 3 && result == ERROR_BUFFER_OVERFLOW; attempt++)
+    {
+        free(adapters);
+        adapters = (IP_ADAPTER_ADDRESSES *)malloc(size);
+        if(!adapters)
+            return false;
+        result = GetAdaptersAddresses(AF_INET, flags, NULL, adapters, &size);
+    }
+    if(result != NO_ERROR)
+    {
+        free(adapters);
+        return false;
+    }
+
+    bool found = false;
+    ULONG best_metric = 0;
+    for(IP_ADAPTER_ADDRESSES *adapter = adapters; adapter; adapter = adapter->Next)
+    {
+        if(adapter->OperStatus != IfOperStatusUp)
+            continue;
+        if(adapter->IfType != IF_TYPE_ETHERNET_CSMACD && adapter->IfType != IF_TYPE_IEEE80211)
+            continue;
+        bool has_gateway = false;
+        for(IP_ADAPTER_GATEWAY_ADDRESS_LH *gateway = adapter->FirstGatewayAddress; gateway; gateway = gateway->Next)
+        {
+            const struct sockaddr *address = gateway->Address.lpSockaddr;
+            if(address && address->sa_family == AF_INET
+                && ((const struct sockaddr_in *)address)->sin_addr.s_addr != 0)
+                has_gateway = true;
+        }
+        if(!has_gateway || (found && adapter->Ipv4Metric >= best_metric))
+            continue;
+        for(IP_ADAPTER_UNICAST_ADDRESS *unicast = adapter->FirstUnicastAddress; unicast; unicast = unicast->Next)
+        {
+            const struct sockaddr *address = unicast->Address.lpSockaddr;
+            if(!address || address->sa_family != AF_INET)
+                continue;
+            const struct sockaddr_in *ipv4 = (const struct sockaddr_in *)address;
+            // 169.254.x.x: the adapter never got an address
+            if((ntohl(ipv4->sin_addr.s_addr) >> 16) == 0xA9FE)
+                continue;
+            if(!inet_ntop(AF_INET, (void *)&ipv4->sin_addr, out, out_len))
+                continue;
+            found = true;
+            best_metric = adapter->Ipv4Metric;
+            if(log)
+                CHIAKI_LOGI(log, "Local network adapter: %ls", adapter->FriendlyName);
+            break;
+        }
+    }
+    free(adapters);
+    return found;
+}
+#endif
+
 static ChiakiErrorCode get_client_addr_local(Session *session, Candidate *local_console_candidate, char *out, size_t out_len)
 {
     ChiakiErrorCode err = CHIAKI_ERR_SUCCESS;
     bool status = false;
 #ifdef _WIN32
+    if(get_gateway_adapter_addr(session->log, local_console_candidate->addr, sizeof(local_console_candidate->addr)))
+        return CHIAKI_ERR_SUCCESS;
+    CHIAKI_LOGW(session->log, "No adapter with a gateway found, picking any local address");
     PIP_ADAPTER_INFO pAdapterInfo;
     PIP_ADAPTER_INFO pAdapter = NULL;
 #define MALLOC(x) HeapAlloc(GetProcessHeap(), 0, (x))
